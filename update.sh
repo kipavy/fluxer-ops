@@ -9,6 +9,9 @@
 #   ./update.sh --check        show the plan and stop, change nothing
 #   ./update.sh --yes          apply without asking
 #   ./update.sh --to VERSION   a given release instead of the latest
+#
+# Exit 75 means it stopped before changing anything (rexctl could not check for a
+# release, often a network blip): autoupdate.sh retries that rather than pausing.
 set -eu
 
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
@@ -39,7 +42,10 @@ fi
 
 # 2. The plan.
 # shellcheck disable=SC2086 # to_args is empty or two words
-rexctl upgrade --check $to_args
+if ! rexctl upgrade --check $to_args; then
+	echo "Could not check for a release. Nothing changed." >&2
+	exit 75
+fi
 if [ "$CHECK_ONLY" -eq 1 ]; then
 	echo
 	rexctl upgrade --dry-run $to_args || true

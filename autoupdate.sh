@@ -11,7 +11,10 @@
 # OpenRouter if AUTOUPDATE_OPENROUTER_KEY is set (else the heads-up section),
 # and a link to the full upstream compare. A failure, a check that cannot run
 # and a new major tag are posted too, and failures go to notify.sh as well. After a failure, automatic updates PAUSE until `on` is
-# run again: retrying every night on a broken stack helps nobody.
+# run again: retrying every night on a broken stack helps nobody. A failure that
+# changed nothing (the check cannot run, or update.sh exits 75 before touching
+# anything, as a network blip does) never pauses: it is retried the next hour, up
+# to AUTOUPDATE_RETRIES times (default 3), then at the next scheduled run.
 #
 # A release rexctl cannot reach directly (it reports it blocked: one in between is
 # needed first) is reported as a check failure, never forced.
@@ -49,6 +52,7 @@ PGREP=${PGREP:-pgrep}
 SLEEP=${SLEEP:-sleep}
 NOTIFY_CONF=${NOTIFY_CONF:-$OPS/notify.conf}
 WAIT_BACKUP=1800
+RETRIES=${AUTOUPDATE_RETRIES:-3}
 
 conf_value() { # KEY from notify.conf, quotes stripped
 	[ -f "$NOTIFY_CONF" ] || return 0
@@ -231,12 +235,37 @@ cmd_status() {
 		printf 'schedule   off (enable: fluxer autoupdate on)\n'
 	fi
 	[ -e "$STATE/paused" ] && printf 'PAUSED     after a failed update (%s). Resume: fluxer autoupdate on\n' "$(cat "$STATE/paused")"
+	[ -e "$STATE/retry" ] && printf 'retry      next hour (%s/%s), after a failure that changed nothing\n' "$(cat "$STATE/retry")" "$RETRIES"
 	printf 'last run   %s\n' "$(cat "$STATE/last" 2> /dev/null || echo never)"
 	if [ -n "$AUTOUPDATE_WEBHOOK_URL" ]; then printf 'channel    configured\n'
 	else printf 'channel    not configured (AUTOUPDATE_WEBHOOK_URL in notify.conf)\n'; fi
 	if [ -n "$AUTOUPDATE_OPENROUTER_KEY" ]; then printf 'summary    %s on OpenRouter\n' "$AUTOUPDATE_AI_MODEL"
 	else printf 'summary    off (AUTOUPDATE_OPENROUTER_KEY in notify.conf)\n'; fi
 	if [ -s "$STATE/log" ]; then printf '\nlog (%s):\n' "$STATE/log"; tail -n 8 "$STATE/log" | sed 's/^/  /'; fi
+}
+
+# A failure that changed nothing (file $1 says why): alert, post once per streak,
+# no pause, and retry the next hour, up to $RETRIES times, then the next night.
+could_not_check() {
+	why=$(tr '\n' ' ' < "$1")
+	msg="could not check for updates: $why"
+	n=$(($(cat "$STATE/retry" 2> /dev/null || echo 0) + 1))
+	if [ "$n" -le "$RETRIES" ]; then
+		echo "$n" > "$STATE/retry"
+		log "$msg; retry in an hour ($n/$RETRIES)"
+	else
+		rm -f "$STATE/retry"
+		log "$msg; retries used up, next try at the scheduled hour"
+	fi
+	$NOTIFY alert autoupdate "$msg" || true
+	# Once when it starts failing, not every hour it stays broken.
+	if [ ! -e "$STATE/check-failing" ]; then
+		printf '%s\n' "$msg" > "$STATE/check-failing"
+		printf '**⚠️ Vérification des mises à jour impossible** sur %s\n%s\n%s\n' \
+			"$(fx_domain)" "\`$why\`" \
+			"Aucune mise à jour appliquée, pas de pause. Nouvel essai dans une heure (${RETRIES} fois), puis chaque nuit, sans nouveau message jusqu'au retour à la normale." | post
+	fi
+	record "could not check (nothing changed), retrying"
 }
 
 cmd_run() {
@@ -249,9 +278,14 @@ cmd_run() {
 			*) echo "usage: autoupdate.sh run [--dry-run]" >&2; return 2 ;;
 		esac
 	done
-	# From cron: hourly, so only the hour asked for, in its own zone.
+	# From cron: hourly, so only the hour asked for, in its own zone, or any hour
+	# while a retry is due (a failure that changed nothing).
 	if [ -n "$at" ]; then
-		[ "${DATE_HOUR:-$(TZ="$tz" date +%H)}" = "${at%%:*}" ] || return 0
+		if [ "${DATE_HOUR:-$(TZ="$tz" date +%H)}" = "${at%%:*}" ]; then
+			rm -f "$STATE/retry"
+		else
+			[ -e "$STATE/retry" ] || return 0
+		fi
 	fi
 	mkdir -p "$STATE"
 	if [ -e "$STATE/paused" ] && [ "$dry" -eq 0 ]; then
@@ -274,18 +308,8 @@ cmd_run() {
 	rc=0
 	reasons=$(detect 2> "$STATE/detect.err") || rc=$?
 	if [ "$rc" -eq 2 ]; then
-		msg="could not check for updates: $(tr '\n' ' ' < "$STATE/detect.err")"
-		log "$msg"
-		[ "$dry" -eq 1 ] && { echo "$msg" >&2; return 1; }
-		$NOTIFY alert autoupdate "$msg" || true
-		# Once when it starts failing, not every night it stays broken.
-		if [ ! -e "$STATE/check-failing" ]; then
-			printf '%s\n' "$msg" > "$STATE/check-failing"
-			printf '**⚠️ Vérification des mises à jour impossible** sur %s\n%s\n%s\n' \
-				"$(fx_domain)" "\`$(tr '\n' ' ' < "$STATE/detect.err")\`" \
-				"Aucune mise à jour appliquée. Nouvel essai chaque nuit, sans nouveau message jusqu'au retour à la normale." | post
-		fi
-		record "could not check"
+		[ "$dry" -eq 1 ] && { echo "could not check for updates: $(tr '\n' ' ' < "$STATE/detect.err")" >&2; return 1; }
+		could_not_check "$STATE/detect.err"
 		return 1
 	fi
 	if [ "$dry" -eq 0 ] && [ -e "$STATE/check-failing" ]; then
@@ -294,6 +318,7 @@ cmd_run() {
 	fi
 	if [ "$rc" -eq 1 ]; then
 		[ "$dry" -eq 1 ] && { echo "Nothing new: no update to apply."; return 0; }
+		rm -f "$STATE/retry"
 		log "up to date"
 		record "up to date"
 		$NOTIFY ok autoupdate || true
@@ -313,6 +338,15 @@ cmd_run() {
 	$UPDATE --yes > "$t/update.log" 2>&1 || urc=$?
 	sed 's/^/    /' "$t/update.log" >> "$STATE/log"
 	domain=$(fx_domain)
+
+	if [ "$urc" -eq 75 ]; then
+		# update.sh stopped before changing anything: same as a check that cannot run.
+		tail -n 3 "$t/update.log" > "$t/why"
+		could_not_check "$t/why"
+		rm -rf "$t"
+		return 1
+	fi
+	rm -f "$STATE/retry"
 
 	if [ "$urc" -eq 0 ]; then
 		after=$(live_version)
