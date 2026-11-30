@@ -202,6 +202,47 @@ posts() { cat "$CALLS".post.*."$1" 2> /dev/null || true; }
   assert_eq "run: ... once" 1 "$(grep -c 'rétablie' "$CALLS")"
   case "$(cat "$CALLS")" in *update*--yes*) fail "run: cannot tell never updates" ;; *) pass "run: cannot tell never updates" ;; esac
   finish )
+# --- a failure that changed nothing: no pause, retried the next hour (2026-11-28)
+( load
+  AVAIL=1 UPDATE_RC=75; export AVAIL UPDATE_RC
+  DATE_HOUR=05
+  rc=0; cmd_run --at 05:00 --tz Europe/Paris > /dev/null 2>&1 || rc=$?
+  assert_eq "run: update.sh 75 exits 1" 1 "$rc"
+  [ -e "$STATE/paused" ] && fail "run: update.sh 75 does not pause" || pass "run: update.sh 75 does not pause"
+  assert_eq "run: update.sh 75 schedules a retry" 1 "$(cat "$STATE/retry")"
+  assert_contains "run: update.sh 75 alerts" "notify alert autoupdate" "$(cat "$CALLS")"
+  assert_contains "run: update.sh 75 is posted as nothing applied" "impossible" "$(posts visible)"
+  case "$(posts visible)" in *"en pause"*) fail "run: update.sh 75 never says paused" ;; *) pass "run: update.sh 75 never says paused" ;; esac
+  assert_contains "status: shows the retry" "retry      next hour (1/3)" "$(cmd_status)"
+  # The next hour: off schedule, but the retry runs, and succeeds.
+  unset UPDATE_RC
+  DATE_HOUR=06
+  cmd_run --at 05:00 --tz Europe/Paris > /dev/null
+  assert_eq "run: the retry runs off schedule" 2 "$(grep -c 'update --yes' "$CALLS")"
+  [ -e "$STATE/retry" ] && fail "run: success ends the retries" || pass "run: success ends the retries"
+  assert_contains "run: recovery is posted after a retry" "rétablie" "$(cat "$CALLS")"
+  cmd_run --at 05:00 --tz Europe/Paris > /dev/null
+  assert_eq "run: no retry due, off schedule does nothing" 2 "$(grep -c 'update --yes' "$CALLS")"
+  finish )
+( load
+  CHECK_FAIL=1; export CHECK_FAIL
+  DATE_HOUR=05
+  cmd_run --at 05:00 --tz Europe/Paris > /dev/null 2>&1 || true
+  for h in 06 07 08; do DATE_HOUR=$h; cmd_run --at 05:00 --tz Europe/Paris > /dev/null 2>&1 || true; done
+  [ -e "$STATE/retry" ] && fail "run: 3 retries, then none" || pass "run: 3 retries, then none"
+  assert_eq "run: ... 4 checks in all" 4 "$(grep -c 'notify alert' "$CALLS")"
+  DATE_HOUR=09
+  cmd_run --at 05:00 --tz Europe/Paris > /dev/null 2>&1 || true
+  assert_eq "run: ... then waits for the scheduled hour" 4 "$(grep -c 'notify alert' "$CALLS")"
+  [ -e "$STATE/paused" ] && fail "run: failed checks never pause" || pass "run: failed checks never pause"
+  finish )
+( load
+  AVAIL=1 UPDATE_RC=1; export AVAIL UPDATE_RC
+  mkdir -p "$STATE"; echo 1 > "$STATE/retry"
+  cmd_run > /dev/null 2>&1 || true
+  [ -e "$STATE/retry" ] && fail "run: a real failure cancels the retries" || pass "run: a real failure cancels the retries"
+  finish )
+
 ( load
   AVAIL=1; export AVAIL
   cmd_run --dry-run > /dev/null

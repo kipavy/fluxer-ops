@@ -391,6 +391,10 @@ channels (key `autoupdate`), as does a check that could not run.
 **After a failure** automatic updates **pause**: retrying every night on a broken
 stack helps nobody. `fluxer autoupdate status` says so; look with `fluxer check`,
 roll back with `fluxer rollback` if needed, and `fluxer autoupdate on` resumes.
+A failure that changed nothing never pauses: a check `rexctl` cannot run (often a
+network blip), including the one `update.sh` makes itself (it then exits 75), is
+retried the next hour, up to `AUTOUPDATE_RETRIES` times (default 3), then at the
+next scheduled run.
 
 `update.sh` needs sudo (the iptables preflight), so `on` refuses on an account
 without passwordless sudo: cron cannot type a password. State and log live in
