@@ -74,7 +74,7 @@ cron_ours() { $CRONTAB -l 2> /dev/null | grep -F "$(marker)" || true; }
 cron_others() { $CRONTAB -l 2> /dev/null | grep -vF "$(marker)" || true; }
 
 live_version() {
-	$CURL -sS -I --max-time 15 "https://$(fx_domain)/api/_health" 2> /dev/null \
+	$CURL -sS -I --max-time 15 "https://$(fx_domain)$(fx_version_path)" 2> /dev/null \
 		| sed -n 's/^[Xx]-[Ff]luxer-[Vv]ersion: *//p' | tr -d '\r' | grep . || echo unknown
 }
 

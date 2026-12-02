@@ -55,7 +55,7 @@ target=${TO:-$latest}
 [ "$target" != '-' ] || die "rexctl did not name a release to upgrade to."
 
 domain=$(fx_domain)
-live=$(curl -sS -I --max-time 15 "https://$domain/api/_health" 2>/dev/null \
+live=$(curl -sS -I --max-time 15 "https://$domain$(fx_version_path)" 2>/dev/null \
 	| sed -n 's/^[Xx]-[Ff]luxer-[Vv]ersion: *//p' | tr -d '\r') || live=''
 printf 'instance   https://%s reports version %s\n' "$domain" "${live:-unknown (no answer)}"
 printf 'release    %s here, %s %s\n\n' "$current" "$target" "$([ -n "$TO" ] && echo '(asked for)' || echo '(latest)')"
