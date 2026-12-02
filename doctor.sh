@@ -375,7 +375,7 @@ d = json.load(sys.stdin)
 missing = [k for k in ("current", "latest", "available", "blocked") if k not in d]
 sys.exit(1 if missing else 0)' 2> /dev/null || problems="$problems; upgrade --check --json changed shape (autoupdate reads current/latest/available/blocked)"
 	grep -q '"project": *"' "$FLUXER_DIR/.rexctl/state.json" || problems="$problems; state.json has no project name"
-	grep -q 'conf\.d' "$(fx_caddyfile)" 2> /dev/null || problems="$problems; the Caddyfile no longer imports caddy.d/ (the Ops panel route)"
+	fx_container || grep -q 'conf\.d' "$(fx_caddyfile)" 2> /dev/null || problems="$problems; the Caddyfile no longer imports caddy.d/ (the Ops panel route)"
 	if [ -n "$problems" ]; then
 		fail "rexctl no longer behaves as fluxer-ops expects:${problems#;}" "update fluxer-ops (git pull), or report it"
 	else
