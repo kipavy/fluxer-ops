@@ -244,6 +244,9 @@ cmd_restore() {
 	esac
 	[ -d "$d" ] || die "no such backup: $src"
 	[ -f "$d/fluxer.dump" ] || die "no fluxer.dump in $d"
+	if fx_container; then
+		die "Fluxer runs in one container now: restore with rexctl (fluxer rexctl backup --help)"
+	fi
 
 	cat <<WARN
 

@@ -155,8 +155,89 @@ remove_overlay() {
 	fx_apply
 }
 
+# --- one container -------------------------------------------------------------------
+# Nothing can be mounted into it, but rexctl copies caddy.d/ in. So the stock page is
+# fetched from the running release (X-Ops-Stock skips our own copy), gets the panel's
+# <script>, and is served with the stock headers for the two paths the app starts on.
+SHELL_HTML="$FLUXER_DIR/caddy.d/ops-shell.html"
+PANEL_JS="$FLUXER_DIR/caddy.d/ops-panel.js"
+CONTAINER_TAG='<script src="/ops-panel.js"></script>'
+
+fetch_shell() { # <headers file> <body file>
+	_b=$(fx_state_value edge.bind)
+	set -- "$1" "$2" "http://${_b:-127.0.0.1:8080}/"
+	if [ "$(fx_edge_mode)" = bundled ]; then
+		curl -sf --max-time 15 -D "$1" -o "$2" -H 'X-Ops-Stock: 1' \
+			--resolve "$(fx_domain):443:127.0.0.1" "https://$(fx_domain)/"
+	else
+		curl -sf --max-time 15 -D "$1" -o "$2" -H 'X-Ops-Stock: 1' \
+			-H "Host: $(fx_domain)" -H 'X-Forwarded-Proto: https' "$3"
+	fi
+}
+
+shell_route() { # <headers file>
+	cat <<'CADDY'
+@ops_shell {
+	method GET HEAD
+	path / /channels/*
+	not header X-Ops-Stock *
+}
+handle @ops_shell {
+	root * /var/lib/fluxer/host/caddy.d
+	rewrite * /ops-shell.html
+	encode gzip
+CADDY
+	tr -d '\r' < "$1" | awk -F': ' '
+		tolower($1) ~ /^(content-security-policy|cache-control|permissions-policy|referrer-policy|strict-transport-security|x-content-type-options|x-fluxer-app-shell|x-frame-options|x-robots-tag|cross-origin-.*)$/ {
+			v = substr($0, length($1) + 3); gsub(/"/, "\\\"", v)
+			printf "\theader %s \"%s\"\n", $1, v
+		}'
+	printf '\tfile_server\n}\n'
+}
+
+container_apply() {
+	if ! panel_on; then
+		container_suspend
+		return
+	fi
+	work=$(mktemp -d)
+	_i=0
+	until fetch_shell "$work/h" "$work/base.html"; do
+		_i=$((_i + 1))
+		[ "$_i" -lt 20 ] || die "cannot fetch the app's page from this host"
+		sleep 2
+	done
+	PANEL_TAG=$CONTAINER_TAG insert_panel_tag "$work/base.html" > "$work/shell.html" \
+		|| die "the app's page has no external <script> to put the panel before"
+	mkdir -p "$FLUXER_DIR/caddy.d"
+	cat "$work/shell.html" > "$SHELL_HTML"
+	cat "$PANEL_DIR/www/ops-panel.js" > "$PANEL_JS"
+	{ cat "$PANEL_DIR/route.caddy"; shell_route "$work/h"; } > "$ROUTE"
+	rm -rf "$work"
+	if ! rexctl start; then
+		rm -f "$ROUTE" "$SHELL_HTML" "$PANEL_JS"
+		rexctl start || true
+		die "Fluxer refused the panel's route; it was taken out again"
+	fi
+	echo "Client overlay: Ops panel on."
+}
+
+container_suspend() {
+	if [ ! -f "$ROUTE" ]; then
+		echo "No fluxer-ops overlay in place."
+		return 0
+	fi
+	rm -f "$ROUTE" "$SHELL_HTML" "$PANEL_JS"
+	rexctl start
+	echo "Overlay removed (the panel keeps its state)."
+}
+
 cmd_apply() {
 	need_rexctl
+	if fx_container; then
+		container_apply
+		return
+	fi
 	if [ -f "$OVERRIDE" ] && ! ours; then
 		die "$OVERRIDE was not written by fluxer-ops - merge its mounts by hand"
 	fi
@@ -218,6 +299,10 @@ build_panel_html() {
 
 cmd_suspend() {
 	need_rexctl
+	if fx_container; then
+		container_suspend
+		return
+	fi
 	if ! ours && [ ! -f "$ROUTE" ]; then
 		echo "No fluxer-ops overlay in place."
 		return 0

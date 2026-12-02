@@ -59,7 +59,14 @@ fi
 # 2. Uploads.
 stage='uploads copy'
 uploads=ok
-if docker run --rm -v "$(fx_project)_seaweedfs-data:/data:ro" -v "$dest:/backup" alpine:3.22 \
+if fx_container; then
+	if docker exec "$(fx_project)" tar czf - -C /var/lib/fluxer/objects . > "$dest/objects.tgz" 2>> "$LOG"; then
+		log "uploads ok   $(du -h "$dest/objects.tgz" | cut -f1)"
+	else
+		log "uploads FAILED"
+		uploads=failed
+	fi
+elif docker run --rm -v "$(fx_project)_seaweedfs-data:/data:ro" -v "$dest:/backup" alpine:3.22 \
 	tar czf /backup/seaweedfs-data.tgz -C /data . >> "$LOG" 2>&1; then
 	log "uploads ok   $(du -h "$dest/seaweedfs-data.tgz" | cut -f1)"
 else
@@ -76,12 +83,13 @@ if fx_managed; then
 	chmod 600 "$dest/rexctl/state.json"
 	cp custom.compose.yml "$dest/" 2> /dev/null || true
 	cp -r caddy.d "$dest/caddy.d" 2> /dev/null || true
+	cp -r config "$dest/config" 2> /dev/null || true
 else
 	cp .env "$dest/.env"
 	chmod 600 "$dest/.env"
 fi
 cp docker-compose.yml Caddyfile "$dest/" 2> /dev/null || true
-cp -r ops "$dest/ops" 2> /dev/null || true
+cp -r "$OPS" "$dest/ops" 2> /dev/null || true
 
 # 4. Retention.
 stage='retention'

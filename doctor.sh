@@ -341,7 +341,8 @@ check_panel() {
 	else
 		fail "Ops panel is on but the bridge does not answer" "journalctl -u fluxer-ops-bridge -n 50; fluxer panel refresh"
 	fi
-	if cmp -s "$OPS/panel/route.caddy" "$FLUXER_DIR/caddy.d/fluxer-ops-panel.caddy" 2> /dev/null; then
+	if cmp -s "$OPS/panel/route.caddy" "$FLUXER_DIR/caddy.d/fluxer-ops-panel.caddy" 2> /dev/null \
+		|| { fx_container && grep -qs '^handle_path /ops-api' "$FLUXER_DIR/caddy.d/fluxer-ops-panel.caddy"; }; then
 		ok "Ops panel route is in caddy.d/"
 	else
 		fail "the Ops panel is on but its route is not in $FLUXER_DIR/caddy.d/" "fluxer panel refresh"

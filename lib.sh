@@ -55,6 +55,15 @@ else
 	BACKUP_ROOT=''
 fi
 
+# rexctl migrate moves the instance to another folder and records where in the old one's
+# state.json. Follow it, so cron lines, the ops/ checkout and BACKUP_ROOT stay put.
+if [ -n "$FLUXER_DIR" ] && [ -f "$FLUXER_DIR/.rexctl/state.json" ]; then
+	_moved=$(grep -o '"moved_to": *"[^"]*"' "$FLUXER_DIR/.rexctl/state.json" 2> /dev/null \
+		| head -n 1 | sed 's/.*"\([^"]*\)"$/\1/') || _moved=''
+	if [ -n "$_moved" ] && [ -f "$_moved/.rexctl/state.json" ]; then FLUXER_DIR=$_moved; fi
+	unset _moved
+fi
+
 need_instance() {
 	[ -n "$FLUXER_DIR" ] && return 0
 	cat >&2 <<EOF
@@ -91,6 +100,67 @@ EOF
 # .env and docker compose in FLUXER_DIR, so everything keeps working until then.
 
 fx_managed() { [ -n "${FLUXER_DIR:-}" ] && [ -f "$FLUXER_DIR/.rexctl/state.json" ]; }
+
+# The layout since 2026-12: everything in one container, named after the project.
+fx_container() { fx_managed && [ "$(fx_state_value runtime)" = container ]; }
+fx_cid() { docker ps -aq --filter "name=^/$(fx_project)$" "$@"; }
+# A command in that container that reaches its postgres. The password is read in there,
+# so it never shows up in a process list.
+fx_pg_exec() { # <docker exec flag> <command...>
+	_f=$1
+	shift
+	# shellcheck disable=SC2016 # expanded in the container
+	docker exec "$_f" -e PGHOST=/run/fluxer/pg -e PGPORT=15432 "$(fx_project)" sh -c \
+		'PGPASSWORD=$(sed -n s/^POSTGRES_PASSWORD=//p /var/lib/fluxer/secrets.env); export PGPASSWORD; exec "$@"' sh "$@"
+}
+# What the scripts ask of docker compose, answered for the one container.
+fx_one() {
+	_c=$1
+	shift
+	case "$_c" in
+		exec)
+			_f=-i
+			case "${1:-}" in -T) shift ;; -it) _f=-it; shift ;; -*) shift ;; *) [ ! -t 0 ] || _f=-it ;; esac
+			_s=$1
+			shift
+			case "$_s" in
+				postgres) fx_pg_exec "$_f" "$@" ;;
+				valkey) echo "Valkey is gone: the cache is in postgres now (fluxer psql)." >&2; return 1 ;;
+				*) docker exec "$_f" "$(fx_project)" "$@" ;;
+			esac ;;
+		ps)
+			_a='' _q=0 _fmt=''
+			while [ $# -gt 0 ]; do
+				case "$1" in
+					--status) _a="$_a --filter status=$2"; shift ;;
+					--format) _fmt=$2; shift ;;
+					-aq | -qa | -q) _q=1 ;;
+				esac
+				shift
+			done
+			# shellcheck disable=SC2086 # --filter words
+			if [ "$_q" -eq 1 ]; then fx_cid $_a
+			elif [ -n "$_fmt" ]; then
+				docker ps -a --filter "name=^/$(fx_project)$" $_a \
+					--format "$(printf '%s' "$_fmt" | sed 's/{{\.Service}}/{{.Names}}/g')"
+			else docker ps -a --filter "name=^/$(fx_project)$" $_a; fi ;;
+		logs)
+			_n=$#
+			while [ "$_n" -gt 0 ]; do
+				_x=$1
+				shift
+				_n=$((_n - 1))
+				case "$_x" in
+					--since | --until | --tail | -n) set -- "$@" "$_x" "$1"; shift; _n=$((_n - 1)) ;;
+					--no-color | --no-log-prefix) ;;
+					-*) set -- "$@" "$_x" ;;
+				esac
+			done
+			docker logs "$@" "$(fx_project)" ;;
+		restart | stop | start) rexctl "$_c" ;;
+		*) echo "compose $_c: not with Fluxer in one container" >&2; return 1 ;;
+	esac
+}
 
 # Who owns the instance: rexctl must run as them (it refuses otherwise, and as root it
 # would leave root-owned files in .rexctl/). The watchdog runs from root's cron.
@@ -182,7 +252,9 @@ fx_caddyfile() {
 # load outside rexctl. ps, exec, logs, restart, stop and start need only the name.
 compose() {
 	need_instance
-	if fx_managed; then
+	if fx_container; then
+		fx_one "$@"
+	elif fx_managed; then
 		(cd / && docker compose -p "$(fx_project)" "$@")
 	else
 		(cd "$FLUXER_DIR" && docker compose "$@")
@@ -249,7 +321,9 @@ fx_apply() {
 }
 
 fx_services() {
-	if fx_managed; then
+	if fx_container; then
+		fx_project
+	elif fx_managed; then
 		compose ps -a --format '{{.Service}}' 2> /dev/null | sort -u
 	else
 		compose config --services 2> /dev/null

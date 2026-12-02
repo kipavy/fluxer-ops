@@ -67,9 +67,9 @@ compose ps -aq > "$tmp/containers" || die "docker compose ps failed for project 
 xargs docker inspect --format '{{.Config.Image}} {{.Image}}' < "$tmp/containers" | sort -u > "$tmp/running"
 : > "$tmp/fluxer"
 while read -r image id; do
-	case "$image" in */fluxer-*) ;; *) continue ;; esac
+	case "$image" in */fluxer-* | */fluxer:* | */fluxer@*) ;; *) continue ;; esac
 	docker image inspect --format \
-		'{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' \
+		'{{or (index .Config.Labels "org.opencontainers.image.version") (index .Config.Labels "app.fluxer.version")}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' \
 		"$id" | { IFS='|' read -r ver rev
 		printf '%s %s %s\n' "$image" "${ver:--}" "${rev:--}"; } >> "$tmp/fluxer"
 done < "$tmp/running"
@@ -105,7 +105,7 @@ revision_of() { # component version revision
 printf '%-30s %-17s %s\n' COMPONENT RUNNING ''
 : > "$tmp/ranges"; : > "$tmp/unknown"; : > "$tmp/changed"; : > "$tmp/thirdparty"
 while read -r image ver rev; do
-	comp=${image##*/}; comp=${comp%:*}
+	comp=${image##*/}; comp=${comp%%[:@]*}
 	rev=$(revision_of "$comp" "$ver" "$rev")
 	if [ "$rev" != '-' ] && [ "$rev" = "$trev" ]; then
 		note='up to date'
@@ -129,7 +129,9 @@ done < "$tmp/fluxer"
 
 # 4. Third-party images: pinned as ${VAR:-image} defaults in the release's compose file.
 #    rexctl refuses a postgres major bump on its own; it is still worth a warning.
-if [ "$trev" != '-' ] && g show "$trev:$STACK_COMPOSE" > "$tmp/upstream.yml" 2> /dev/null; then
+if fx_container; then
+	: # third-party parts ship inside the one image
+elif [ "$trev" != '-' ] && g show "$trev:$STACK_COMPOSE" > "$tmp/upstream.yml" 2> /dev/null; then
 	sed -n 's/^[[:space:]]*image:[[:space:]]*//p' "$tmp/upstream.yml" \
 		| sed 's/^\${[A-Za-z0-9_]*:-\(.*\)}$/\1/' | grep -v 'fluxer-' | sort -u > "$tmp/img-up"
 	awk '{ print $1 }' "$tmp/running" | grep -v 'fluxer-' | sort -u > "$tmp/img-local"

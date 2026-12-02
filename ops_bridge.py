@@ -270,8 +270,14 @@ def docker_psql(fluxer_dir):
         # Under rexctl the compose files refuse to load outside it: reach the running
         # project by name instead (panel.sh puts FLUXER_PROJECT in the unit).
         project = os.environ.get('FLUXER_PROJECT')
+        container = os.environ.get('FLUXER_CONTAINER')
         if pg:
             cmd = ['docker', 'exec', '-i', pg]
+        elif container:
+            # As lib.sh fx_pg_exec: the password is read inside, never on a command line.
+            cmd = ['docker', 'exec', '-i', '-e', 'PGHOST=/run/fluxer/pg', '-e', 'PGPORT=15432', container, 'sh', '-c',
+                   'PGPASSWORD=$(sed -n s/^POSTGRES_PASSWORD=//p /var/lib/fluxer/secrets.env); '
+                   'export PGPASSWORD; exec "$@"', 'sh']
         elif project:
             cmd = ['docker', 'compose', '-p', project, 'exec', '-T', 'postgres']
         else:
@@ -302,10 +308,13 @@ class Identity:
         self._lock = threading.Lock()
 
     def _fetch_from_edge(self, token):
-        conn = _EdgeConnection(self.domain, ('127.0.0.1', 443), timeout=10)
+        # Behind a proxy or tunnel edge speaks plain HTTP on its own address (panel.sh).
+        origin = os.environ.get('FLUXER_ORIGIN')
+        conn = (http.client.HTTPConnection(origin, timeout=10) if origin
+                else _EdgeConnection(self.domain, ('127.0.0.1', 443), timeout=10))
         try:
             conn.request('GET', '/api/v1/users/@me',
-                         headers={'Authorization': token, 'User-Agent': 'fluxer-ops-bridge'})
+                         headers={'Host': self.domain, 'Authorization': token, 'User-Agent': 'fluxer-ops-bridge'})
             resp = conn.getresponse()
             return resp.status, resp.read(65536)
         except (OSError, http.client.HTTPException) as e:
@@ -507,6 +516,18 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
 
+class _TcpServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def serve_tcp(address, bridge):
+    """The same bridge on host:port, for a Fluxer container nothing can be mounted into."""
+    host, port = address.rsplit(':', 1)
+    handler = type('Handler', (_Handler,), {'bridge': bridge, 'slots': threading.BoundedSemaphore(MAX_CONCURRENT)})
+    return _TcpServer((host, int(port)), handler)
+
+
 def serve(socket_path, bridge):
     """Bind the bridge to a Unix socket (mode 0660). Call .serve_forever() on the result."""
     try:
@@ -537,6 +558,7 @@ def env_value(path, key):
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Bridge between the STAFF Ops panel and the fluxer-ops scripts.')
     parser.add_argument('--socket', required=True, help='Unix socket to listen on')
+    parser.add_argument('--tcp', help='also listen on host:port')
     opts = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
     fluxer_dir = os.environ.get('FLUXER_DIR') or os.path.dirname(OPS)
@@ -548,6 +570,8 @@ def main(argv=None):
         return 2
     bridge = Bridge(Identity(domain, psql=docker_psql(fluxer_dir)), domain, audit=make_audit(OPS))
     server = serve(opts.socket, bridge)
+    if opts.tcp:
+        threading.Thread(target=serve_tcp(opts.tcp, bridge).serve_forever, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
     log.info('listening on %s for %s', opts.socket, bridge.origin)
     try:

@@ -65,6 +65,10 @@ die() { printf 'premium: %s\n' "$*" >&2; exit 1; }
 # Plain docker exec, never `docker compose exec`: compose writes its own warnings to
 # stderr, which would end up mixed into captured output.
 psql_() {
+	if [ -z "$PG_CONTAINER" ] && fx_container; then
+		compose exec -T postgres psql -X -q -U fluxer -d fluxer -v ON_ERROR_STOP=1 "$@"
+		return
+	fi
 	if [ -z "$PG_CONTAINER" ]; then
 		PG_CONTAINER=$(compose ps -q postgres 2> /dev/null) || PG_CONTAINER=''
 		[ -n "$PG_CONTAINER" ] || die "the postgres service in $FLUXER_DIR is not running"
