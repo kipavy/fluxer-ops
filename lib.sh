@@ -103,6 +103,9 @@ fx_managed() { [ -n "${FLUXER_DIR:-}" ] && [ -f "$FLUXER_DIR/.rexctl/state.json"
 
 # The layout since 2026-12: everything in one container, named after the project.
 fx_container() { fx_managed && [ "$(fx_state_value runtime)" = container ]; }
+# An api path that answers with X-Fluxer-Version. The one container has no /api/_health;
+# its api answers 401 here, header included.
+fx_version_path() { if fx_container; then echo '/api/v1/users/@me'; else echo /api/_health; fi; }
 fx_cid() { docker ps -aq --filter "name=^/$(fx_project)$" "$@"; }
 # A command in that container that reaches its postgres. The password is read in there,
 # so it never shows up in a process list.

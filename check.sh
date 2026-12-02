@@ -24,9 +24,15 @@ say "Checking $base"
 say ""
 
 # 1. Public HTTP endpoints.
-for p in /_health /api/_health /gateway/_health /media/_health /.well-known/fluxer /; do
+# The one container has no per-service health paths: the api must say 401 there, and
+# the gateway is the websocket check below.
+paths='/_health /api/_health /gateway/_health /media/_health /.well-known/fluxer /'
+if fx_container; then paths='/_health /api/v1/users/@me /.well-known/fluxer /'; fi
+for p in $paths; do
+	want=200
+	if [ "$p" = '/api/v1/users/@me' ]; then want=401; fi
 	code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$base$p" 2>/dev/null || echo 000)
-	if [ "$code" = "200" ]; then
+	if [ "$code" = "$want" ]; then
 		say "ok    $code  $p"
 	else
 		note_fail "$code  $p"

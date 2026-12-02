@@ -103,7 +103,7 @@ cmd_status() {
 	esac
 
 	domain=$(fx_domain)
-	ver=$(curl -sS -I --max-time 15 "https://$domain/api/_health" 2>/dev/null \
+	ver=$(curl -sS -I --max-time 15 "https://$domain$(fx_version_path)" 2>/dev/null \
 		| sed -n 's/^[Xx]-[Ff]luxer-[Vv]ersion: *//p' | tr -d '\r') || ver=''
 	expected=$(fx_services | grep -vc '^seaweedfs-init$' || echo 0)
 	running=$(compose ps --status running --format '{{.Service}}' 2>/dev/null | grep -c . || true)
