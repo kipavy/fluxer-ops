@@ -93,6 +93,10 @@ die() { printf 'gifts: %s\n' "$*" >&2; exit 1; }
 # stdout, so those lines would be parsed as query output. Only the lookup of the
 # postgres container goes through compose, with its stderr dropped.
 psql_() {
+	if [ -z "$PG_CONTAINER" ] && fx_container; then
+		compose exec -T postgres psql -X -q -U fluxer -d fluxer -v ON_ERROR_STOP=1 "$@"
+		return
+	fi
 	if [ -z "$PG_CONTAINER" ]; then
 		PG_CONTAINER=$(compose ps -q postgres 2> /dev/null) || PG_CONTAINER=''
 		[ -n "$PG_CONTAINER" ] || die "the postgres service in $FLUXER_DIR is not running"
@@ -784,7 +788,9 @@ SQL
 		'0 '*) echo "gifts: the Visionaries community $gid in the settings no longer exists; run 'fluxer gifts setup-lifetime'" >&2; return 1 ;;
 		*' 0') echo "gifts: the Visionary role $rid in the settings is not in community $gid any more; run 'fluxer gifts setup-lifetime'" >&2; return 1 ;;
 	esac
-	api=$(compose ps -q api 2> /dev/null) || api=''
+	# One container: its settings are applied by rexctl, not container environment.
+	api=''
+	fx_container || api=$(compose ps -q api 2> /dev/null) || api=''
 	if [ -n "$api" ]; then
 		live=$(docker exec "$api" printenv FLUXER_VISIONARIES_GUILD_ID 2> /dev/null | tr -d '\r') || live=''
 		if [ "$live" != "$gid" ]; then

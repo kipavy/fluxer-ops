@@ -82,6 +82,7 @@ fi
 sort -u "$tmp/refs" -o "$tmp/refs"
 # The registry as compose resolves it (.env may spell it as ${...}).
 registry=$(sed -n 's|/fluxer-[^/]*$||p' "$tmp/refs" | sort | uniq -c | sort -rn | awk 'NR==1{print $2}')
+if [ -z "$registry" ] && fx_container; then registry=$(docker inspect -f "{{.Config.Image}}" "$(fx_project)" | sed "s,/[^/]*$,,"); fi
 [ -n "$registry" ] || die "no fluxer-* image in the compose file; cannot tell which registry is Fluxer's."
 
 resolve() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || true; }
