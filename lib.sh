@@ -142,7 +142,7 @@ fx_one() {
 			if [ "$_q" -eq 1 ]; then fx_cid $_a
 			elif [ -n "$_fmt" ]; then
 				docker ps -a --filter "name=^/$(fx_project)$" $_a \
-					--format "$(printf '%s' "$_fmt" | sed 's/{{\.Service}}/{{.Names}}/g')"
+					--format "$(printf '%s' "$_fmt" | sed 's/{{\.Service}}/{{.Names}}/g; s/{{[.]Name}}/{{.Names}}/g')"
 			else docker ps -a --filter "name=^/$(fx_project)$" $_a; fi ;;
 		logs)
 			_n=$#
