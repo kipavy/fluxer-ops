@@ -125,7 +125,7 @@ posts() { cat "$CALLS".post.*."$1" 2> /dev/null || true; }
 ( load
   AVAIL=1 BLOCKED=1; export AVAIL BLOCKED
   rc=0; r=$(detect 2>&1) || rc=$?
-  assert_eq "detect: blocked = cannot tell, never forced" 2 "$rc"
+  assert_eq "detect: blocked = needs a human, never forced" 3 "$rc"
   assert_contains "detect: says what it needs first" "2026.1024.1" "$r"
   finish )
 ( load
@@ -202,6 +202,24 @@ posts() { cat "$CALLS".post.*."$1" 2> /dev/null || true; }
   assert_eq "run: ... once" 1 "$(grep -c 'rétablie' "$CALLS")"
   case "$(cat "$CALLS")" in *update*--yes*) fail "run: cannot tell never updates" ;; *) pass "run: cannot tell never updates" ;; esac
   finish )
+# --- a release only a human can unblock: said once, never retried (2026-12-02)
+( load
+  AVAIL=1 BLOCKED=1; export AVAIL BLOCKED
+  DATE_HOUR=05
+  cmd_run --at 05:00 --tz Europe/Paris > /dev/null 2>&1 || true
+  cmd_run --at 05:00 --tz Europe/Paris > /dev/null 2>&1 || true
+  assert_eq "run: blocked is posted once" 1 "$(grep -c 'étape manuelle' "$CALLS")"
+  [ -e "$STATE/retry" ] && fail "run: blocked is not retried" || pass "run: blocked is not retried"
+  [ -e "$STATE/paused" ] && fail "run: blocked does not pause" || pass "run: blocked does not pause"
+  case "$(cat "$CALLS")" in *"update --yes"*) fail "run: blocked never updates" ;; *) pass "run: blocked never updates" ;; esac
+  finish )
+( load
+  AVAIL=1 UPDATE_RC=76; export AVAIL UPDATE_RC
+  cmd_run > /dev/null 2>&1 || true
+  case "$(posts visible)" in *"mis à jour"*) fail "run: an unchanged release is no success" ;; *) pass "run: an unchanged release is no success" ;; esac
+  assert_contains "run: an unchanged release asks for a human" "étape manuelle" "$(posts visible)"
+  finish )
+
 # --- a failure that changed nothing: no pause, retried the next hour (2026-11-28)
 ( load
   AVAIL=1 UPDATE_RC=75; export AVAIL UPDATE_RC
