@@ -16,8 +16,10 @@
 # anything, as a network blip does) never pauses: it is retried the next hour, up
 # to AUTOUPDATE_RETRIES times (default 3), then at the next scheduled run.
 #
-# A release rexctl cannot reach directly (it reports it blocked: one in between is
-# needed first) is reported as a check failure, never forced.
+# A release rexctl cannot reach directly (it reports it blocked: one in between, or a
+# move to the new layout, is needed first), or an update.sh that changed no release
+# (exit 76), needs a human: posted once per reason, never forced and never retried
+# before the next scheduled run.
 #
 # cron fires every hour at the chosen minute and the run goes on only when the
 # hour in --tz matches, so a DST change needs no crontab edit. The host clock is
@@ -153,8 +155,10 @@ if not d.get("available"):
     sys.exit(1)
 if d.get("blocked"):
     need = f" (it needs {d['min_from']} or newer first)" if d.get("min_from") else ""
+    if d.get("needs_migrate"):
+        need = ": it needs a move to the new layout first (rexctl migrate)"
     print(f"release {new} is out but rexctl cannot upgrade {cur} to it directly{need}", file=sys.stderr)
-    sys.exit(2)
+    sys.exit(3)
 print(f"new release: {cur} -> {new}")
 PY
 	rm -rf "$_t"
@@ -268,6 +272,23 @@ could_not_check() {
 	record "could not check (nothing changed), retrying"
 }
 
+# An update only a human can unblock (file $1 says why): one alert and one post per
+# reason, no pause, no hourly retry. The post's key leaves release numbers out, or
+# each new release would post again.
+action_needed() {
+	why=$(tr '\n' ' ' < "$1")
+	rm -f "$STATE/retry" "$STATE/check-failing"
+	log "update needs a manual step: $why"
+	record "needs a manual step: $why"
+	$NOTIFY alert autoupdate "update needs a manual step: $why" || true
+	key=$(printf '%s' "$why" | sed 's/[0-9]\{4\}\.[0-9.]*//g')
+	if [ "$(cat "$STATE/action-needed" 2> /dev/null)" != "$key" ]; then
+		printf '%s\n' "$key" > "$STATE/action-needed"
+		printf '**🔧 Mise à jour en attente : une étape manuelle est nécessaire** sur %s\n%s\nAucune nouvelle version installée.\n' \
+			"$(fx_domain)" "$why" | post
+	fi
+}
+
 cmd_run() {
 	at='' tz=Europe/Paris dry=0
 	while [ $# -gt 0 ]; do
@@ -312,13 +333,18 @@ cmd_run() {
 		could_not_check "$STATE/detect.err"
 		return 1
 	fi
+	if [ "$rc" -eq 3 ]; then
+		[ "$dry" -eq 1 ] && { echo "needs a manual step: $(tr '\n' ' ' < "$STATE/detect.err")" >&2; return 1; }
+		action_needed "$STATE/detect.err"
+		return 1
+	fi
 	if [ "$dry" -eq 0 ] && [ -e "$STATE/check-failing" ]; then
 		rm -f "$STATE/check-failing"
 		printf '✅ Vérification des mises à jour rétablie sur %s.\n' "$(fx_domain)" | post
 	fi
 	if [ "$rc" -eq 1 ]; then
 		[ "$dry" -eq 1 ] && { echo "Nothing new: no update to apply."; return 0; }
-		rm -f "$STATE/retry"
+		rm -f "$STATE/retry" "$STATE/action-needed"
 		log "up to date"
 		record "up to date"
 		$NOTIFY ok autoupdate || true
@@ -346,9 +372,18 @@ cmd_run() {
 		rm -rf "$t"
 		return 1
 	fi
+	if [ "$urc" -eq 76 ]; then
+		# rexctl ran but left the release as it was (it can update itself, then refuse).
+		grep -E 'needs a|rexctl migrate|same release' "$t/update.log" | tail -n 3 > "$t/why" || true
+		[ -s "$t/why" ] || tail -n 3 "$t/update.log" > "$t/why"
+		action_needed "$t/why"
+		rm -rf "$t"
+		return 1
+	fi
 	rm -f "$STATE/retry"
 
 	if [ "$urc" -eq 0 ]; then
+		rm -f "$STATE/action-needed"
 		after=$(live_version)
 		ai_summary < "$t/changelog" > "$t/ai"
 		release=$(printf '%s\n' "$reasons" | sed -n 's/^new release: //p' | head -n 1)

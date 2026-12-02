@@ -12,6 +12,8 @@
 #
 # Exit 75 means it stopped before changing anything (rexctl could not check for a
 # release, often a network blip): autoupdate.sh retries that rather than pausing.
+# Exit 76 means the release did not change: rexctl refused it, or said ok without
+# upgrading (it updates itself first and may only then find a move is needed).
 set -eu
 
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
@@ -53,8 +55,17 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
 fi
 # shellcheck disable=SC2086
 available=$(rexctl -q upgrade --check --json $to_args \
-	| python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if d.get("available") and not d.get("blocked") else "no")') \
+	| python3 -c 'import json,sys; d=json.load(sys.stdin); print("blocked" if d.get("blocked") else "yes" if d.get("available") else "no")') \
 	|| available=unknown
+if [ "$available" = blocked ]; then
+	echo "rexctl cannot upgrade to that release yet (see above). Nothing changed." >&2
+	exit 76
+fi
+current() {
+	rexctl -q upgrade --check --json 2> /dev/null \
+		| python3 -c 'import json,sys; print(json.load(sys.stdin).get("current") or "")' 2> /dev/null || true
+}
+before=$(current)
 if [ "$available" = no ]; then
 	echo "Nothing to update."
 	exit 0
@@ -102,9 +113,14 @@ echo
 if rexctl upgrade $to_args; then
 	echo
 	echo "--- verifying ---"
+	after=$(current)
 	if "$OPS/check.sh"; then
 		reapply_overlay
 		echo
+		if [ -n "$before" ] && [ "$before" = "$after" ]; then
+			echo "Still on the same release ($after): rexctl did not upgrade it." >&2
+			exit 76
+		fi
 		echo "Update complete and verified."
 	else
 		reapply_overlay
